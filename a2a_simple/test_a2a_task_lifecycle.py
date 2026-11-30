@@ -18,6 +18,7 @@ from a2a.types import (
 )
 
 from a2a_simple.__main__ import RouterAgentExecutor
+from router_agent import AgentInvocationFailed
 
 
 class ImmediateAgent:
@@ -37,6 +38,14 @@ class BlockingAgent:
         except asyncio.CancelledError:
             self.cancelled.set()
             raise
+
+
+class FailingAgent:
+    async def invoke(self, *_args, **_kwargs) -> str:
+        raise AgentInvocationFailed(
+            "The selected agent is temporarily unavailable. "
+            "Please try the request again."
+        )
 
 
 def request(task_id: str, context_id: str) -> MessageSendParams:
@@ -109,6 +118,25 @@ class A2ATaskLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(agent.cancelled.is_set())
         persisted = await store.get("task-2")
         self.assertEqual(persisted.status.state, TaskState.canceled)
+
+    async def test_a2a_agent_failure_is_terminal_and_persisted(self) -> None:
+        store = InMemoryTaskStore()
+        handler = DefaultRequestHandler(
+            agent_executor=RouterAgentExecutor(agent=FailingAgent()),
+            task_store=store,
+        )
+
+        result = await handler.on_message_send(request("task-3", "context-3"))
+
+        self.assertIsInstance(result, Task)
+        self.assertEqual(result.status.state, TaskState.failed)
+        self.assertEqual(
+            result.status.message.parts[0].root.text,
+            "The selected agent is temporarily unavailable. "
+            "Please try the request again.",
+        )
+        persisted = await store.get("task-3")
+        self.assertEqual(persisted.status.state, TaskState.failed)
 
 
 if __name__ == "__main__":

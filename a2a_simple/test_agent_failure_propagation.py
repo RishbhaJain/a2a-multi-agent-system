@@ -13,7 +13,7 @@ from code_execution_agent import CodeExecutionAgent
 from hash_agent import HashAgent
 from image_agent import ImageRecognitionAgent
 from memory_agent import MemoryPersistenceError
-from router_agent import RouterAgent
+from router_agent import AgentInvocationFailed, RouterAgent
 from telemetry import AgentTelemetry
 from web_agent import WebBrowsingAgent
 
@@ -74,7 +74,7 @@ class AgentFailurePropagationTests(unittest.IsolatedAsyncioTestCase):
                 await web.invoke("visit https://example.com")
         self.assertNotIn("secret driver detail", str(raised.exception))
 
-    async def test_router_counts_agent_failure_and_returns_public_error(self) -> None:
+    async def test_router_counts_agent_failure_and_raises_public_error(self) -> None:
         stream = io.StringIO()
         logger = logging.Logger("test.agent.failure")
         logger.addHandler(logging.StreamHandler(stream))
@@ -88,13 +88,15 @@ class AgentFailurePropagationTests(unittest.IsolatedAsyncioTestCase):
         router.circuit_breaker = breaker
         router.bulkhead = AgentBulkhead(max_in_flight_per_route=1)
 
-        result = await router.invoke("Calculate 2 + 2", request_id="req-failure")
+        with self.assertRaises(AgentInvocationFailed) as raised:
+            await router.invoke("Calculate 2 + 2", request_id="req-failure")
 
         self.assertEqual(
-            result,
+            str(raised.exception),
             "The selected agent is temporarily unavailable. "
             "Please try the request again.",
         )
+        self.assertNotIn("secret provider detail", str(raised.exception))
         self.assertTrue(breaker.snapshot()["math"]["open"])
         self.assertEqual(telemetry.snapshot()["errors_total"], 1)
         self.assertIn('"error_type":"AgentOperationError"', stream.getvalue())
@@ -110,13 +112,15 @@ class AgentFailurePropagationTests(unittest.IsolatedAsyncioTestCase):
         router.memory_agent = FailingMemoryAgent()
         router.telemetry = telemetry
 
-        result = await router.invoke("Remember 123 and 456", request_id="req-memory")
+        with self.assertRaises(AgentInvocationFailed) as raised:
+            await router.invoke("Remember 123 and 456", request_id="req-memory")
 
         self.assertEqual(
-            result,
+            str(raised.exception),
             "The selected agent is temporarily unavailable. "
             "Please try the request again.",
         )
+        self.assertNotIn("secret memory path", str(raised.exception))
         self.assertEqual(telemetry.snapshot()["errors_total"], 1)
         self.assertIn('"error_type":"AgentOperationError"', stream.getvalue())
         self.assertNotIn("secret memory path", stream.getvalue())

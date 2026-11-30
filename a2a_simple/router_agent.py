@@ -19,6 +19,15 @@ from routing_policy import classify_question
 from telemetry import AgentTelemetry, render_resilience_prometheus
 
 
+PUBLIC_AGENT_FAILURE_MESSAGE = (
+    "The selected agent is temporarily unavailable. Please try the request again."
+)
+
+
+class AgentInvocationFailed(RuntimeError):
+    """Sanitized failure propagated to the A2A task boundary."""
+
+
 class RouterAgent:
     """Router agent that directs requests to appropriate specialized agents"""
 
@@ -99,10 +108,7 @@ class RouterAgent:
             raise
         except Exception as error:
             span.fail(error)
-            return (
-                "The selected agent is temporarily unavailable. "
-                "Please try the request again."
-            )
+            raise AgentInvocationFailed(PUBLIC_AGENT_FAILURE_MESSAGE) from None
 
     async def _invoke_agent(
         self,
