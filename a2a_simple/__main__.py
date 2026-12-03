@@ -1,10 +1,19 @@
 import asyncio
+import base64
+import binascii
 
 import uvicorn
 from a2a.server.apps import A2AStarletteApplication
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.tasks import InMemoryTaskStore
-from a2a.types import AgentCapabilities, AgentCard, AgentSkill
+from a2a.types import (
+    AgentCapabilities,
+    AgentCard,
+    AgentSkill,
+    FilePart,
+    FileWithBytes,
+    TextPart,
+)
 from router_agent import AgentInvocationFailed, RouterAgent
 from starlette.middleware.cors import CORSMiddleware
 from a2a.server.agent_execution import AgentExecutor
@@ -17,11 +26,40 @@ from a2a.utils.errors import ServerError
 from starlette.responses import JSONResponse, PlainTextResponse
 
 
+MAX_TEXT_CHARS = 16_384
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+MAX_MESSAGE_PARTS = 16
+PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+PUBLIC_REQUEST_REJECTION_MESSAGE = (
+    "Request payload is invalid or exceeds the service limits."
+)
+
+
+class RequestPayloadRejected(ValueError):
+    """Raised when an A2A request violates the public payload contract."""
+
+
 class RouterAgentExecutor(AgentExecutor):
     """Agent executor that uses the Router Agent to handle requests"""
 
-    def __init__(self, agent: RouterAgent | None = None):
+    def __init__(
+        self,
+        agent: RouterAgent | None = None,
+        *,
+        max_text_chars: int = MAX_TEXT_CHARS,
+        max_image_bytes: int = MAX_IMAGE_BYTES,
+        max_message_parts: int = MAX_MESSAGE_PARTS,
+    ):
+        if max_text_chars <= 0:
+            raise ValueError("max_text_chars must be positive")
+        if max_image_bytes <= 0:
+            raise ValueError("max_image_bytes must be positive")
+        if max_message_parts <= 0:
+            raise ValueError("max_message_parts must be positive")
         self.agent = agent or RouterAgent()
+        self.max_text_chars = max_text_chars
+        self.max_image_bytes = max_image_bytes
+        self.max_message_parts = max_message_parts
         self._active_tasks: dict[str, asyncio.Task[None]] = {}
         self._active_tasks_lock = asyncio.Lock()
 
@@ -41,44 +79,6 @@ class RouterAgentExecutor(AgentExecutor):
         updater = TaskUpdater(event_queue, context.task_id, context.context_id)
         updater.start_work()
 
-        # Extract the question and image data from the request context
-        question = ""
-        image_data = None
-
-        # The message is directly on the context, not on context.request
-        if hasattr(context, 'message') and context.message:
-            message = context.message
-
-            # Extract text and image data from message parts
-            if hasattr(message, 'parts') and message.parts:
-                for part in message.parts:
-                    if hasattr(part, 'root') and part.root:
-                        root = part.root
-
-                        # Check for text content
-                        if hasattr(root, 'text'):
-                            question = root.text
-                        elif hasattr(root, 'content'):
-                            question = root.content
-
-                        # Check for image content
-                        if hasattr(root, 'file'):
-                            # This is a FilePart - extract the bytes from the file
-                            file_obj = root.file
-                            if hasattr(file_obj, 'bytes'):
-                                image_data = file_obj.bytes
-                            elif hasattr(file_obj, 'data'):
-                                image_data = file_obj.data
-                        elif hasattr(root, 'image_data'):
-                            image_data = root.image_data
-                        elif hasattr(root, 'data'):
-                            image_data = root.data
-                        elif hasattr(root, 'image'):
-                            image_data = root.image
-
-        if not question and not image_data:
-            question = "Hello! I can help with math problems, hash operations, or image recognition."
-
         request_id = next(
             (
                 str(value)
@@ -91,6 +91,7 @@ class RouterAgentExecutor(AgentExecutor):
             None,
         )
         try:
+            question, image_data = self._extract_payload(context)
             result = await self.agent.invoke(
                 question,
                 image_data,
@@ -123,12 +124,70 @@ class RouterAgentExecutor(AgentExecutor):
                 task_id=context.task_id,
             )
             updater.failed(message)
+        except RequestPayloadRejected:
+            message = new_agent_text_message(
+                PUBLIC_REQUEST_REJECTION_MESSAGE,
+                context_id=context.context_id,
+                task_id=context.task_id,
+            )
+            updater.failed(message)
         except asyncio.CancelledError:
             updater.update_status(TaskState.canceled, final=True)
         finally:
             async with self._active_tasks_lock:
                 if self._active_tasks.get(context.task_id) is current_task:
                     self._active_tasks.pop(context.task_id)
+
+    def _extract_payload(self, context: RequestContext) -> tuple[str, bytes | None]:
+        """Validate and decode the supported A2A text and PNG input contract."""
+        message = context.message
+        parts = message.parts if message is not None else []
+        if len(parts) > self.max_message_parts:
+            raise RequestPayloadRejected("too many message parts")
+
+        text_parts: list[str] = []
+        text_chars = 0
+        image_data: bytes | None = None
+        for part in parts:
+            root = part.root
+            if isinstance(root, TextPart):
+                separator_chars = 1 if text_parts else 0
+                text_chars += len(root.text) + separator_chars
+                if text_chars > self.max_text_chars:
+                    raise RequestPayloadRejected("text payload exceeds limit")
+                text_parts.append(root.text)
+                continue
+
+            if isinstance(root, FilePart):
+                if image_data is not None:
+                    raise RequestPayloadRejected("multiple images are not supported")
+                if not isinstance(root.file, FileWithBytes):
+                    raise RequestPayloadRejected("remote image URIs are not supported")
+                if root.file.mimeType not in (None, "image/png"):
+                    raise RequestPayloadRejected("only PNG images are supported")
+                encoded = root.file.bytes
+                max_encoded_chars = 4 * ((self.max_image_bytes + 2) // 3)
+                if len(encoded) > max_encoded_chars:
+                    raise RequestPayloadRejected("image payload exceeds limit")
+                try:
+                    image_data = base64.b64decode(encoded, validate=True)
+                except (binascii.Error, ValueError) as exc:
+                    raise RequestPayloadRejected("image payload is not valid base64") from exc
+                if len(image_data) > self.max_image_bytes:
+                    raise RequestPayloadRejected("image payload exceeds limit")
+                if not image_data.startswith(PNG_SIGNATURE):
+                    raise RequestPayloadRejected("image payload is not a PNG")
+                continue
+
+            raise RequestPayloadRejected("unsupported message part")
+
+        question = "\n".join(text_parts)
+        if not question and image_data is None:
+            question = (
+                "Hello! I can help with math problems, hash operations, "
+                "or image recognition."
+            )
+        return question, image_data
 
     def _is_classification_result(self, result: str) -> bool:
         """Check if the result is a simple classification label"""

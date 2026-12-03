@@ -33,6 +33,7 @@ gates make the measurements reproducible.
 - A constrained Python runner with policy denials, resource limits, and safety tests
 - Fail-closed browser URL validation that blocks local, private, and reserved networks
 - Production reliability controls, single-probe circuit recovery, protocol-correct failed tasks, and cancellation-aware, privacy-safe route-level telemetry with Prometheus export
+- Fail-closed A2A payload validation with decoded-byte image limits and terminal rejection states
 - End-to-end A2A task lifecycle and client cancellation with persisted terminal state
 - Thread-safe persistent memory with atomic commits and fail-closed corruption handling
 
@@ -365,6 +366,12 @@ masquerading as successful text responses. A `tasks/cancel` request cancels the 
 agent coroutine, propagates through the router's resilience boundary, releases
 its bulkhead slot or recovery-probe permit, and persists a terminal canceled
 state for both the original caller and later task inspection.
+
+The request boundary accepts at most 16 message parts, 16,384 aggregate text
+characters, and one base64-encoded PNG whose decoded size is at most 5 MiB.
+Malformed base64, remote file URIs, unsupported part types, and oversized inputs
+fail as persisted terminal A2A tasks before any agent or model is invoked. This
+keeps encoded-size accounting from understating image memory and provider cost.
 
 Every invocation also emits a structured JSON trace with a request ID, selected
 route, outcome, latency, and input sizes. Prompt text, uploaded file contents,
