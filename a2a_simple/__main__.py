@@ -33,6 +33,9 @@ PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 PUBLIC_REQUEST_REJECTION_MESSAGE = (
     "Request payload is invalid or exceeds the service limits."
 )
+PUBLIC_INTERNAL_FAILURE_MESSAGE = (
+    "The request could not be completed. Please try again."
+)
 
 
 class RequestPayloadRejected(ValueError):
@@ -133,6 +136,13 @@ class RouterAgentExecutor(AgentExecutor):
             updater.failed(message)
         except asyncio.CancelledError:
             updater.update_status(TaskState.canceled, final=True)
+        except Exception:
+            message = new_agent_text_message(
+                PUBLIC_INTERNAL_FAILURE_MESSAGE,
+                context_id=context.context_id,
+                task_id=context.task_id,
+            )
+            updater.failed(message)
         finally:
             async with self._active_tasks_lock:
                 if self._active_tasks.get(context.task_id) is current_task:

@@ -21,6 +21,7 @@ from a2a.types import (
 )
 
 from a2a_simple.__main__ import RouterAgentExecutor
+from a2a_simple.__main__ import PUBLIC_INTERNAL_FAILURE_MESSAGE
 from a2a_simple.__main__ import PUBLIC_REQUEST_REJECTION_MESSAGE
 from router_agent import AgentInvocationFailed
 
@@ -50,6 +51,11 @@ class FailingAgent:
             "The selected agent is temporarily unavailable. "
             "Please try the request again."
         )
+
+
+class UnexpectedFailingAgent:
+    async def invoke(self, *_args, **_kwargs) -> str:
+        raise RuntimeError("provider response included secret-token-value")
 
 
 class RecordingAgent:
@@ -280,6 +286,30 @@ class A2ATaskLifecycleTests(unittest.IsolatedAsyncioTestCase):
             "Please try the request again.",
         )
         persisted = await store.get("task-3")
+        self.assertEqual(persisted.status.state, TaskState.failed)
+
+    async def test_unexpected_failure_is_sanitized_terminal_and_persisted(
+        self,
+    ) -> None:
+        store = InMemoryTaskStore()
+        handler = DefaultRequestHandler(
+            agent_executor=RouterAgentExecutor(agent=UnexpectedFailingAgent()),
+            task_store=store,
+        )
+
+        result = await handler.on_message_send(request("task-4", "context-4"))
+
+        self.assertIsInstance(result, Task)
+        self.assertEqual(result.status.state, TaskState.failed)
+        self.assertEqual(
+            result.status.message.parts[0].root.text,
+            PUBLIC_INTERNAL_FAILURE_MESSAGE,
+        )
+        self.assertNotIn(
+            "secret-token-value",
+            result.status.message.parts[0].root.text,
+        )
+        persisted = await store.get("task-4")
         self.assertEqual(persisted.status.state, TaskState.failed)
 
 
