@@ -362,10 +362,12 @@ decision. It does not claim final-answer quality from Gemini or browser tools.
 Long-running requests are represented as A2A tasks with explicit `working`,
 `completed`, `failed`, and `canceled` states. Delegated-agent failures retain a
 sanitized public message but finish as terminal `failed` tasks instead of
-masquerading as successful text responses. A `tasks/cancel` request cancels the active
-agent coroutine, propagates through the router's resilience boundary, releases
-its bulkhead slot or recovery-probe permit, and persists a terminal canceled
-state for both the original caller and later task inspection.
+masquerading as successful text responses. Unexpected executor-boundary errors
+also fail closed as persisted terminal tasks without exposing exception details.
+A `tasks/cancel` request cancels the active agent coroutine, propagates through
+the router's resilience boundary, releases its bulkhead slot or recovery-probe
+permit, and persists a terminal canceled state for both the original caller and
+later task inspection.
 
 The request boundary accepts at most 16 message parts, 16,384 aggregate text
 characters, and one base64-encoded PNG whose decoded size is at most 5 MiB.
