@@ -25,6 +25,8 @@ from a2a.types import DataPart, TaskNotCancelableError, TaskState
 from a2a.utils.errors import ServerError
 from starlette.responses import JSONResponse, PlainTextResponse
 
+from auth import BearerAuthMiddleware, load_api_key
+
 
 MAX_TEXT_CHARS = 16_384
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
@@ -230,6 +232,7 @@ class RouterAgentExecutor(AgentExecutor):
 
 
 def main():
+    api_key = load_api_key()
     skill = AgentSkill(
         id="multi_agent_router",
         name="Multi-Agent Router",
@@ -291,6 +294,7 @@ def main():
         allow_methods=["*"],
         allow_headers=["*"],
     )
+    app.add_middleware(BearerAuthMiddleware, api_key=api_key)
 
     uvicorn.run(app, host="0.0.0.0", port=9999)
 
