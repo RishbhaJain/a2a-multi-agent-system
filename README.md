@@ -135,6 +135,15 @@ flowchart TD
    
    **⚠️ Security Note:** Never commit your API key to version control. The code will throw an error if the API key is not set as an environment variable.
 
+5. **Set a service API key:**
+   ```bash
+   export A2A_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+   ```
+
+   The server fails closed unless this key contains at least 32 non-whitespace
+   characters. Send it as `Authorization: Bearer $A2A_API_KEY` on task and
+   metrics requests. The agent card remains public for A2A discovery.
+
 ### Running the System
 
 Start the multi-agent server:
@@ -411,8 +420,16 @@ count as a provider failure or open the circuit breaker.
 ### API Key Management
 - **Never commit API keys to version control**
 - Always use environment variables for sensitive data
-- The system will throw an error if `GEMINI_API_KEY` is not set
+- The system will throw an error if `GEMINI_API_KEY` or a strong `A2A_API_KEY` is not set
 - Consider using `.env` files for local development (add to `.gitignore`)
+
+### Service Authentication
+
+All task and metrics endpoints require the configured bearer token. Verification
+uses a constant-time digest comparison, malformed or duplicate authorization
+headers fail closed, and unauthenticated CORS preflight requests remain possible.
+Only `/.well-known/agent-card.json` is public so A2A clients can discover the
+service before authenticating.
 
 ### Best Practices
 - Rotate your API keys regularly
@@ -527,7 +544,6 @@ This project is part of the A2A (Agent-to-Agent) ecosystem. Please refer to the 
 - [ ] Enhance web browsing capabilities
 - [ ] Add support for more programming languages in code execution
 - [ ] Implement conversation memory across sessions
-- [ ] Add authentication and security features
 - [ ] Add support for more complex data structures in memory agent
 - [ ] Implement code execution sandboxing improvements
 
