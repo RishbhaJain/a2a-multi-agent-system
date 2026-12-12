@@ -35,6 +35,7 @@ gates make the measurements reproducible.
 - Production reliability controls, single-probe circuit recovery, protocol-correct failed tasks, and cancellation-aware, privacy-safe route-level telemetry with Prometheus export
 - Fail-closed A2A payload validation with decoded-byte image limits and terminal rejection states
 - End-to-end A2A task lifecycle and client cancellation with persisted terminal state
+- Bounded, TTL-based terminal-task retention with eviction and expiration telemetry
 - Thread-safe persistent memory with atomic commits and fail-closed corruption handling
 
 ## System at a glance
@@ -377,6 +378,13 @@ A `tasks/cancel` request cancels the active agent coroutine, propagates through
 the router's resilience boundary, releases its bulkhead slot or recovery-probe
 permit, and persists a terminal canceled state for both the original caller and
 later task inspection.
+
+Active tasks remain addressable while terminal tasks are retained for one hour by
+default, capped at 1,024 entries. This prevents long-lived service traffic from
+growing the in-memory A2A task store without bound. Configure the retention window
+with `A2A_TASK_TTL_SECONDS` and `A2A_TASK_MAX_COMPLETED`; invalid values fail at
+startup. JSON and Prometheus diagnostics expose active and terminal counts plus
+capacity evictions and TTL expirations without task IDs or request content.
 
 The request boundary accepts at most 16 message parts, 16,384 aggregate text
 characters, and one base64-encoded PNG whose decoded size is at most 5 MiB.

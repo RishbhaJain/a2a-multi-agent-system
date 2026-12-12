@@ -5,7 +5,6 @@ import binascii
 import uvicorn
 from a2a.server.apps import A2AStarletteApplication
 from a2a.server.request_handlers import DefaultRequestHandler
-from a2a.server.tasks import InMemoryTaskStore
 from a2a.types import (
     AgentCapabilities,
     AgentCard,
@@ -26,6 +25,7 @@ from a2a.utils.errors import ServerError
 from starlette.responses import JSONResponse, PlainTextResponse
 
 from auth import BearerAuthMiddleware, load_api_key
+from task_store import load_task_store
 
 
 MAX_TEXT_CHARS = 16_384
@@ -233,6 +233,7 @@ class RouterAgentExecutor(AgentExecutor):
 
 def main():
     api_key = load_api_key()
+    task_store = load_task_store()
     skill = AgentSkill(
         id="multi_agent_router",
         name="Multi-Agent Router",
@@ -263,7 +264,7 @@ def main():
     executor = RouterAgentExecutor()
     request_handler = DefaultRequestHandler(
         agent_executor=executor,
-        task_store=InMemoryTaskStore(),
+        task_store=task_store,
     )
 
     server = A2AStarletteApplication(
@@ -275,11 +276,14 @@ def main():
     app = server.build(agent_card_url="/.well-known/agent-card.json")
 
     async def metrics(_request):
-        return JSONResponse(executor.agent.operational_snapshot())
+        snapshot = executor.agent.operational_snapshot()
+        snapshot["task_store"] = await task_store.snapshot()
+        return JSONResponse(snapshot)
 
     async def prometheus_metrics(_request):
         return PlainTextResponse(
-            executor.agent.prometheus_snapshot(),
+            executor.agent.prometheus_snapshot()
+            + await task_store.prometheus_snapshot(),
             media_type="text/plain; version=0.0.4",
         )
 
